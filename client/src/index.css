@@ -1,0 +1,186 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ==========================================================================
+   shadcn/ui Theming System (https://ui.shadcn.com/docs/theming)
+   Base: Neutral / Zinc + Light & Dark + Accent Presets + Colorblind-Safe
+   ========================================================================== */
+
+:root {
+  --background: #ffffff;
+  --foreground: #09090b;
+  --card: #ffffff;
+  --card-foreground: #09090b;
+  --popover: #ffffff;
+  --popover-foreground: #09090b;
+  --primary: #18181b;
+  --primary-foreground: #fafafa;
+  --secondary: #f4f4f5;
+  --secondary-foreground: #18181b;
+  --muted: #f4f4f5;
+  --muted-foreground: #71717a;
+  --accent: #f4f4f5;
+  --accent-foreground: #18181b;
+  --destructive: #ef4444;
+  --destructive-foreground: #fafafa;
+  --success: #10b981;
+  --success-foreground: #065f46;
+  --warning: #f59e0b;
+  --warning-foreground: #92400e;
+  --info: #3b82f6;
+  --info-foreground: #1e40af;
+  --focus: #8b5cf6;
+  --focus-foreground: #5b21b6;
+  --invert: #18181b;
+  --invert-foreground: #fafafa;
+  --border: #e4e4e7;
+  --input: #e4e4e7;
+  --ring: #18181b;
+  --radius: 0.5rem;
+  --chart-1: #10b981;
+  --chart-2: #3b82f6;
+  --chart-3: #f59e0b;
+  --chart-4: #8b5cf6;
+  --chart-5: #ef4444;
+  --gain-color: #059669;
+  --loss-color: #dc2626;
+}
+
+.dark {
+  --background: #09090b;
+  --foreground: #fafafa;
+  --card: #09090b;
+  --card-foreground: #fafafa;
+  --popover: #09090b;
+  --popover-foreground: #fafafa;
+  --primary: #fafafa;
+  --primary-foreground: #18181b;
+  --secondary: #27272a;
+  --secondary-foreground: #fafafa;
+  --muted: #27272a;
+  --muted-foreground: #a1a1aa;
+  --accent: #27272a;
+  --accent-foreground: #fafafa;
+  --destructive: #dc2626;
+  --destructive-foreground: #fca5a5;
+  --success: #10b981;
+  --success-foreground: #6ee7b7;
+  --warning: #f59e0b;
+  --warning-foreground: #fcd34d;
+  --info: #3b82f6;
+  --info-foreground: #93c5fd;
+  --focus: #a855f7;
+  --focus-foreground: #d8b4fe;
+  --invert: #fafafa;
+  --invert-foreground: #09090b;
+  --border: #27272a;
+  --input: #27272a;
+  --ring: #d4d4d8;
+  --gain-color: #10b981;
+  --loss-color: #f43f5e;
+}
+
+/* shadcn/ui Accent Presets */
+[data-accent='emerald'] {
+  --primary: #10b981;
+  --primary-foreground: #022c22;
+  --ring: #10b981;
+}
+
+[data-accent='blue'] {
+  --primary: #3b82f6;
+  --primary-foreground: #ffffff;
+  --ring: #3b82f6;
+}
+
+[data-accent='violet'] {
+  --primary: #8b5cf6;
+  --primary-foreground: #ffffff;
+  --ring: #8b5cf6;
+}
+
+[data-accent='orange'] {
+  --primary: #f97316;
+  --primary-foreground: #ffffff;
+  --ring: #f97316;
+}
+
+/* Colorblind-Safe (Okabe-Ito Blue / Orange) */
+[data-accent='cb-safe'] {
+  --primary: #38bdf8;
+  --primary-foreground: #082f49;
+  --ring: #38bdf8;
+  --destructive: #fb923c;
+  --destructive-foreground: #fed7aa;
+  --success: #38bdf8;
+  --success-foreground: #bae6fd;
+  --gain-color: #38bdf8;
+  --loss-color: #fb923c;
+}
+
+* {
+  border-color: var(--border);
+}
+
+body {
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  background-color: var(--background);
+  color: var(--foreground);
+  min-height: 100vh;
+  transition: background-color 0.2s ease, color 0.15s ease;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.text-gain {
+  color: var(--gain-color);
+}
+.text-loss {
+  color: var(--loss-color);
+}
+.pill-gain {
+  color: var(--gain-color);
+  background-color: color-mix(in srgb, var(--gain-color) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--gain-color) 28%, transparent);
+}
+.pill-loss {
+  color: var(--loss-color);
+  background-color: color-mix(in srgb, var(--loss-color) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--loss-color) 28%, transparent);
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--muted-foreground);
+}
+
+@keyframes flashHighlight {
+  0% { background-color: color-mix(in srgb, var(--primary) 22%, transparent); }
+  100% { background-color: transparent; }
+}
+
+.row-flash {
+  animation: flashHighlight 2.2s ease-out;
+}
+
+@keyframes modalSlideUp {
+  from { opacity: 0; transform: translateY(8px) scale(0.99); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.animate-modal {
+  animation: modalSlideUp 0.16s ease-out;
+}

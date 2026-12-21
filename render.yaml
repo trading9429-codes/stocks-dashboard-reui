@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: stocks-dashboard-reui
+    runtime: node
+    plan: free
+    buildCommand: cd client && npm install && npm run build && cd ../src && npm install
+    startCommand: cd src && node server.js
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: DATABASE_URL
+        sync: false
+      - key: WEBHOOK_SECRET
+        sync: false
+      - key: RENDER_EXTERNAL_URL
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
