@@ -42,6 +42,7 @@ import { Badge } from '@/components/reui/badge';
 import { ReuiDataGrid } from '@/components/reui/ReuiDataGrid';
 import { DockedTradePanel } from '@/components/DockedTradePanel';
 import { BreadthChart } from '@/components/BreadthChart';
+import { ToastStack } from '@/components/ToastStack';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -254,10 +255,7 @@ export default function App() {
       stockRow?: StockRow
     ) => {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      setToasts((prev) => [...prev.slice(-3), { id, message, variant, title, stockRow }]);
-      setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, stockRow ? 6500 : 3800);
+      setToasts((prev) => [...prev.slice(-4), { id, message, variant, title, stockRow }]);
     },
     []
   );
@@ -1591,6 +1589,28 @@ export default function App() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => {
+                        const aPlus = liveData.filter(
+                          (r) =>
+                            getNormalizedRelVol(r.rel_vol, relVolMode) >= 2.0 &&
+                            (Array.isArray(r.scans) ? r.scans.length : 1) >= 2
+                        );
+                        if (!aPlus.length) {
+                          showToast('No ★ A+ setups yet', 'warn');
+                          return;
+                        }
+                        const syms = aPlus.map((r) => `NSE:${r.stock}`).join(',');
+                        navigator.clipboard?.writeText(syms).then(() => {
+                          showToast(`Copied ${aPlus.length} ★ A+ symbols for TradingView`, 'new');
+                        });
+                      }}
+                      title="Copy all ★ A+ Setup symbols"
+                    >
+                      ★ Copy A+
+                    </Button>
                     <Button size="xs" variant="outline" onClick={() => copyWatchlist('tv')}>
                       <Copy className="h-3.5 w-3.5" /> TV WL
                     </Button>
@@ -1623,6 +1643,40 @@ export default function App() {
                     </Button>
                   </div>
                 </div>
+
+                {starredStocks.size > 0 && (
+                  <div className="flex items-center gap-1.5 overflow-x-auto flex-nowrap border-b border-border bg-amber-500/[0.04] px-4 py-1.5 text-xs">
+                    <span className="text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground shrink-0">
+                      Watchlist:
+                    </span>
+                    {Array.from(starredStocks).map((sym) => {
+                      const row = liveData.find((d) => d.stock === sym);
+                      return (
+                        <button
+                          key={sym}
+                          type="button"
+                          onClick={() => {
+                            setSelectedStock(sym);
+                            if (row) openChartink(row);
+                          }}
+                          className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] font-semibold transition-colors cursor-pointer ${
+                            selectedStock === sym
+                              ? 'border-primary bg-primary/15 text-primary'
+                              : 'border-border bg-background/70 text-foreground hover:border-primary/50'
+                          }`}
+                          title={row ? `₹${Number(row.trigger_price || 0).toFixed(1)} · Click to open Chartink` : 'Click to select'}
+                        >
+                          <span>⭐ {sym}</span>
+                          {row && (
+                            <span className="text-muted-foreground">
+                              ₹{Number(row.trigger_price || 0).toFixed(0)}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
                 <div className="flex items-center gap-1 overflow-x-auto flex-nowrap md:flex-wrap border-b border-border bg-muted/25 px-3 sm:px-4 py-1.5">
                   {(
@@ -1953,68 +2007,13 @@ export default function App() {
       />
 
       {/* ACTIONABLE TOAST STACK */}
-      <div className="fixed bottom-16 md:bottom-4 right-3 md:right-4 z-50 flex flex-col gap-2 w-80 max-w-[calc(100vw-24px)]">
-        {toasts.map((t) => (
-          <div
-            key={t.id}
-            className={`rounded-xl border px-3.5 py-2.5 text-xs shadow-xl backdrop-blur-md bg-card/95 text-card-foreground space-y-2 ${
-              t.variant === 'new'
-                ? 'border-primary/60'
-                : t.variant === 'warn'
-                ? 'border-warning/60'
-                : t.variant === 'error'
-                ? 'border-destructive/60'
-                : 'border-border'
-            }`}
-          >
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                {t.title && (
-                  <div className="font-bold text-[10.5px] uppercase tracking-wider text-primary truncate">
-                    {t.title}
-                  </div>
-                )}
-                <div className="mt-0.5 text-foreground">{t.message}</div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
-                className="text-muted-foreground hover:text-foreground cursor-pointer shrink-0"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            {t.stockRow && (
-              <div className="flex items-center gap-1.5 pt-1 border-t border-border/60">
-                <Button
-                  size="xs"
-                  variant="outline"
-                  onClick={() => {
-                    openChartink(t.stockRow!);
-                    setToasts((prev) => prev.filter((x) => x.id !== t.id));
-                  }}
-                >
-                  <LineChart className="h-3 w-3" /> Chart
-                </Button>
-                <Button
-                  size="xs"
-                  variant="outline"
-                  onClick={() => {
-                    handleOpenSizer(
-                      t.stockRow!.stock,
-                      Number(t.stockRow!.trigger_price || 0),
-                      t.stockRow!.scan_name || ''
-                    );
-                    setToasts((prev) => prev.filter((x) => x.id !== t.id));
-                  }}
-                >
-                  <Crosshair className="h-3 w-3" /> Sizer
-                </Button>
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
+      <ToastStack
+        toasts={toasts}
+        onDismiss={(id) => setToasts((prev) => prev.filter((x) => x.id !== id))}
+        onClearAll={() => setToasts([])}
+        onOpenSizer={handleOpenSizer}
+        onOpenBroker={handleOpenBroker}
+      />
 
       {/* MOBILE BOTTOM NAV */}
       <nav className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-border bg-card/95 backdrop-blur md:hidden pb-[env(safe-area-inset-bottom)]">
