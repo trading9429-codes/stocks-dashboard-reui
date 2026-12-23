@@ -144,7 +144,9 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<'live' | 'history'>('live');
   const [soundOn, setSoundOn] = useState<boolean>(() => localStorage.getItem('stocks_sound') !== 'false');
   const [voiceOn, setVoiceOn] = useState<boolean>(() => localStorage.getItem('stocks_voice') === 'true');
-  const [pushOn, setPushOn] = useState<boolean>(false);
+  const [pushOn, setPushOn] = useState<boolean>(
+    () => typeof Notification !== 'undefined' && Notification.permission === 'granted' && localStorage.getItem('stocks_desktop_notif') !== 'false'
+  );
   const [stretchMode, setStretchMode] = useState<boolean>(
     () => localStorage.getItem('stocks_stretch') !== 'false'
   );
@@ -207,12 +209,14 @@ export default function App() {
   const liveSearchRef = useRef<HTMLInputElement | null>(null);
   const soundRef = useRef(soundOn);
   const voiceRef = useRef(voiceOn);
+  const pushRef = useRef(pushOn);
   const breadthRef = useRef(breadth);
   const alertRulesRef = useRef(alertRules);
   const relVolModeRef = useRef(relVolMode);
 
   soundRef.current = soundOn;
   voiceRef.current = voiceOn;
+  pushRef.current = pushOn;
   breadthRef.current = breadth;
   alertRulesRef.current = alertRules;
   relVolModeRef.current = relVolMode;
@@ -385,6 +389,26 @@ export default function App() {
             if (alertable.length > 0 && !breadthSuppressed) {
               playAlertSound();
               speakAlert(alertable[0].stock);
+              if (
+                pushRef.current &&
+                typeof Notification !== 'undefined' &&
+                Notification.permission === 'granted'
+              ) {
+                try {
+                  const first = alertable[0];
+                  const n = new Notification(`${first.stock} @ ₹${Number(first.trigger_price || 0).toFixed(1)}`, {
+                    body: `${first.scan_name || 'Scanner Alert'}${first.rel_vol ? ` · RV ${Number(first.rel_vol).toFixed(1)}x` : ''}`,
+                    icon: '/res/icon.svg',
+                    tag: `stock-${first.stock}`,
+                  });
+                  n.onclick = () => {
+                    window.focus();
+                    window.open(getChartinkUrl(first.stock), '_blank', 'noopener,noreferrer');
+                  };
+                } catch {
+                  // ignore if ServiceWorker-only environment
+                }
+              }
               showToast(
                 `${alertable
                   .map((a) => `${a.stock} @ ₹${Number(a.trigger_price || 0).toFixed(1)}`)
@@ -453,46 +477,86 @@ export default function App() {
   };
 
   const togglePush = async () => {
-    if (!('Notification' in window) || !('serviceWorker' in navigator)) {
-      showToast('Push notifications not supported in this browser', 'warn');
+    if (!('Notification' in window)) {
+      showToast('Desktop notifications are not supported in this browser', 'warn');
       return;
     }
-    try {
-      const reg = await navigator.serviceWorker.ready;
-      const existing = await reg.pushManager.getSubscription();
-      if (existing && pushOn) {
-        await fetch('/unsubscribe', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ endpoint: existing.endpoint }),
-        });
-        await existing.unsubscribe();
-        setPushOn(false);
-        showToast('Push alerts disabled', 'info');
-        return;
-      }
 
-      const perm = await Notification.requestPermission();
-      if (perm !== 'granted') {
-        showToast('Notification permission denied', 'warn');
-        return;
+    if (pushOn) {
+      setPushOn(false);
+      localStorage.setItem('stocks_desktop_notif', 'false');
+      if ('serviceWorker' in navigator) {
+        try {
+          const reg = await navigator.serviceWorker.ready;
+          const existing = await reg.pushManager.getSubscription();
+          if (existing) {
+            await fetch('/unsubscribe', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ endpoint: existing.endpoint }),
+            });
+            await existing.unsubscribe();
+          }
+        } catch {
+          // ignore
+        }
       }
-      const { publicKey } = await fetch('/vapid-public-key').then((r) => r.json());
-      if (!publicKey) throw new Error('VAPID public key unavailable');
-      const sub = await reg.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(publicKey),
-      });
-      await fetch('/subscribe', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(sub),
-      });
-      setPushOn(true);
-      showToast('Push alerts enabled', 'new', 'Alerts Active');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Push setup failed', 'warn');
+      showToast('Alerts disabled', 'info');
+      return;
     }
+
+    if (Notification.permission === 'denied') {
+      showToast(
+        'Blocked by browser. Click the Lock/Tune icon in the address bar → Site Settings → set Notifications to Allow, then reload.',
+        'warn',
+        'Notifications Blocked'
+      );
+      return;
+    }
+
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') {
+      showToast(
+        'Notification permission was not granted. Allow it from the address bar Lock icon.',
+        'warn',
+        'Permission Needed'
+      );
+      return;
+    }
+
+    setPushOn(true);
+    localStorage.setItem('stocks_desktop_notif', 'true');
+
+    if ('serviceWorker' in navigator) {
+      try {
+        const reg = await navigator.serviceWorker.ready;
+        const { publicKey } = await fetch('/vapid-public-key').then((r) => r.json());
+        if (publicKey) {
+          const sub = await reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: urlBase64ToUint8Array(publicKey),
+          });
+          await fetch('/subscribe', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(sub),
+          });
+          showToast('Desktop & Background Web Push alerts enabled!', 'new', 'Alerts Active');
+          return;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.toLowerCase().includes('push service')) {
+          showToast(
+            'Desktop tab alerts are ON. For background push in Brave, enable "Use Google services for push messaging" in brave://settings/privacy.',
+            'info',
+            'Desktop Alerts ON'
+          );
+          return;
+        }
+      }
+    }
+    showToast('Desktop notifications enabled!', 'new', 'Alerts Active');
   };
 
   const toggleStretch = () => {
