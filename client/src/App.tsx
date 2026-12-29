@@ -765,7 +765,7 @@ export default function App() {
       return;
     }
 
-    let perm = Notification.permission;
+    let perm: NotificationPermission = Notification.permission;
     if (perm === 'default') {
       perm = await Notification.requestPermission();
     }
