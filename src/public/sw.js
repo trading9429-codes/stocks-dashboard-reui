@@ -2,7 +2,7 @@
 // Service Worker — Mobile PWA & Push Notifications Engine
 // ============================================================
 
-const CACHE_NAME = "stock-dashboard-v8.2";
+const CACHE_NAME = "stock-dashboard-v8.3";
 const STATIC_ASSETS = [
   "/manifest.json",
   "/res/icon.svg",
@@ -93,30 +93,40 @@ self.addEventListener("push", (event) => {
   }
 
   const stock = data.stock || "ALERT";
-  const title = data.title || `🟢 ${stock} Alert`;
-  const tvUrl = data.tvUrl || `https://in.tradingview.com/chart/?symbol=NSE:${encodeURIComponent(stock)}`;
+  const isStockAlert = !data.isBreadth && stock !== "ALERT" && stock !== "BREADTH";
+  const title = data.title || (isStockAlert ? `🟢 ${stock} Alert` : "Stock Alert");
+  const targetUrl = data.tvUrl || data.url || (isStockAlert
+    ? `https://in.tradingview.com/chart/?symbol=NSE:${encodeURIComponent(stock)}`
+    : "/");
 
   const isHighVol = Boolean(data.isHighVol);
   const vibPattern = isHighVol ? [300, 80, 300, 80, 300] : [150, 80, 150];
+  const tag = data.tag || (isStockAlert ? `stock-${stock}-${data.count || 1}` : "stock-alert");
 
   const options = {
-    body: data.body || `Triggered @ ₹${data.price || "—"} IST`,
+    body: data.body || (isStockAlert ? `Triggered @ ₹${data.price || "—"} IST` : "New update"),
     icon: "/res/icon.svg",
     badge: "/res/icon.svg",
-    tag: `stock-${stock}`,
-    renotify: true,
+    tag,
+    renotify: Boolean(data.renotify),
     vibrate: vibPattern,
     data: {
-      url: tvUrl,
-      stock: stock,
+      url: targetUrl,
+      stock: isStockAlert ? stock : null,
       price: data.price,
-      scan: data.scan
+      scan: data.scan,
+      isBreadth: Boolean(data.isBreadth)
     },
-    actions: [
-      { action: "chart", title: "📊 5m Chart" },
-      { action: "sizer", title: "⚡ Sizer" },
-      { action: "dismiss", title: "✕ Dismiss" }
-    ]
+    actions: isStockAlert
+      ? [
+          { action: "chart", title: "📊 5m Chart" },
+          { action: "sizer", title: "⚡ Sizer" },
+          { action: "dismiss", title: "✕ Dismiss" }
+        ]
+      : [
+          { action: "open", title: "Open Dashboard" },
+          { action: "dismiss", title: "✕ Dismiss" }
+        ]
   };
 
   event.waitUntil(self.registration.showNotification(title, options));
@@ -129,10 +139,12 @@ self.addEventListener("notificationclick", (event) => {
   const action = event.action;
 
   let targetUrl = notifData.url || "/";
-  if (action === "chart") {
-    targetUrl = `https://in.tradingview.com/chart/?symbol=NSE:${encodeURIComponent(notifData.stock || "")}`;
-  } else if (action === "sizer") {
-    targetUrl = `/?openSizer=${encodeURIComponent(notifData.stock || "")}&price=${encodeURIComponent(notifData.price || "")}`;
+  if (action === "chart" && notifData.stock) {
+    targetUrl = `https://in.tradingview.com/chart/?symbol=NSE:${encodeURIComponent(notifData.stock)}`;
+  } else if (action === "sizer" && notifData.stock) {
+    targetUrl = `/?openSizer=${encodeURIComponent(notifData.stock)}&price=${encodeURIComponent(notifData.price || "")}`;
+  } else if (action === "open") {
+    targetUrl = "/";
   } else if (action === "dismiss") {
     return;
   }
@@ -144,7 +156,7 @@ self.addEventListener("notificationclick", (event) => {
       }
       for (const client of clientList) {
         if ("focus" in client) {
-          if (action === "sizer") {
+          if (action === "sizer" && notifData.stock) {
             client.postMessage({ type: "OPEN_SIZER", stock: notifData.stock, price: notifData.price });
           }
           return client.focus();

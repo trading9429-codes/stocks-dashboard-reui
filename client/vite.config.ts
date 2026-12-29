@@ -25,6 +25,10 @@ export default defineConfig({
       '/unsubscribe': 'http://localhost:5000',
       '/health': 'http://localhost:5000',
       '/test-telegram': 'http://localhost:5000',
+      '/ws': {
+        target: 'ws://localhost:5000',
+        ws: true,
+      },
     },
   },
 });

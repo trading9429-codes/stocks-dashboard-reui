@@ -100,6 +100,19 @@ function urlBase64ToUint8Array(base64String: string) {
   return outputArray;
 }
 
+function applicationServerKeyMatches(sub: PushSubscription, vapidPublicKey: string): boolean {
+  try {
+    const existing = sub.options?.applicationServerKey;
+    if (!existing) return false;
+    const expected = urlBase64ToUint8Array(vapidPublicKey);
+    const actual = new Uint8Array(existing);
+    if (actual.length !== expected.length) return false;
+    return actual.every((byte, idx) => byte === expected[idx]);
+  } catch {
+    return false;
+  }
+}
+
 export default function App() {
   const [colorMode, setColorMode] = useState<ColorMode>(
     () => (localStorage.getItem('stocks_color_mode') as ColorMode) || 'dark'
@@ -283,18 +296,137 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker
-        .register('/sw.js')
-        .then(async (reg) => {
-          if ('pushManager' in reg) {
-            const sub = await reg.pushManager.getSubscription();
-            if (sub) setPushOn(true);
-          }
-        })
-        .catch(() => {});
+    const params = new URLSearchParams(window.location.search);
+    const openSizerStock = params.get('openSizer');
+    if (openSizerStock) {
+      const openSizerPrice = parseFloat(params.get('price') || '0');
+      setSizerTarget({
+        open: true,
+        stock: openSizerStock,
+        price: Number.isFinite(openSizerPrice) ? openSizerPrice : 0,
+        scanName: '',
+      });
+      params.delete('openSizer');
+      params.delete('price');
+      const nextSearch = params.toString();
+      window.history.replaceState({}, '', `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`);
     }
+
+    if (!('serviceWorker' in navigator)) return;
+
+    const handleSwMessage = (event: MessageEvent) => {
+      const msg = event.data;
+      if (msg && msg.type === 'OPEN_SIZER' && msg.stock) {
+        const price = parseFloat(String(msg.price || '0'));
+        setSizerTarget({
+          open: true,
+          stock: String(msg.stock),
+          price: Number.isFinite(price) ? price : 0,
+          scanName: '',
+        });
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', handleSwMessage);
+
+    navigator.serviceWorker
+      .register('/sw.js')
+      .then(async (reg) => {
+        if (!('pushManager' in reg)) return;
+        const userDisabled = localStorage.getItem('stocks_desktop_notif') === 'false';
+        const existingSub = await reg.pushManager.getSubscription();
+        if (!existingSub) return;
+
+        if (userDisabled || Notification.permission !== 'granted') {
+          setPushOn(false);
+          return;
+        }
+
+        // Verify the stored subscription matches the server's current VAPID public key
+        try {
+          const keyRes = await fetch('/vapid-public-key');
+          if (keyRes.ok) {
+            const { publicKey } = await keyRes.json();
+            if (publicKey) {
+              let activeSub = existingSub;
+              if (!applicationServerKeyMatches(existingSub, publicKey)) {
+                console.warn('[push] VAPID key rotated — re-subscribing');
+                await existingSub.unsubscribe().catch(() => {});
+                activeSub = await reg.pushManager.subscribe({
+                  userVisibleOnly: true,
+                  applicationServerKey: urlBase64ToUint8Array(publicKey),
+                });
+              }
+              const subRes = await fetch('/subscribe', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ subscription: activeSub }),
+              });
+              if (!subRes.ok) {
+                console.warn('[push] failed to sync subscription with server:', subRes.status);
+              }
+            }
+          }
+        } catch (err) {
+          console.warn('[push] subscription sync check failed:', err);
+        }
+
+        setPushOn(true);
+      })
+      .catch((err) => {
+        console.warn('[sw] registration failed:', err);
+      });
+
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+    };
   }, []);
+
+  const showDesktopNotification = useCallback(
+    async (
+      title: string,
+      options: NotificationOptions & {
+        renotify?: boolean;
+        data?: { url?: string; stock?: string; price?: number | null };
+      },
+      fallbackUrl?: string
+    ): Promise<boolean> => {
+      if (typeof Notification === 'undefined' || Notification.permission !== 'granted') {
+        return false;
+      }
+
+      if ('serviceWorker' in navigator) {
+        try {
+          const reg = await navigator.serviceWorker.getRegistration();
+          if (reg && reg.active) {
+            await reg.showNotification(title, options);
+            return true;
+          }
+        } catch (err) {
+          console.warn('[notif] ServiceWorker showNotification failed, falling back:', err);
+        }
+      }
+
+      try {
+        const { renotify: _renotify, actions: _actions, ...windowOpts } = options as NotificationOptions & {
+          renotify?: boolean;
+          actions?: unknown;
+        };
+        const n = new Notification(title, windowOpts);
+        n.onclick = () => {
+          window.focus();
+          const url = fallbackUrl || options.data?.url;
+          if (url && url.startsWith('http')) {
+            window.open(url, '_blank', 'noopener,noreferrer');
+          }
+        };
+        return true;
+      } catch (err) {
+        console.warn('[notif] window Notification failed:', err);
+        return false;
+      }
+    },
+    []
+  );
 
   const playAlertSound = useCallback(() => {
     if (!soundRef.current) return;
@@ -327,7 +459,7 @@ export default function App() {
     const connect = () => {
       setWsStatus('connecting');
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      ws = new WebSocket(`${proto}//${window.location.host}`);
+      ws = new WebSocket(`${proto}//${window.location.host}/ws`);
 
       ws.onopen = () => setWsStatus('connected');
 
@@ -356,12 +488,17 @@ export default function App() {
 
             const rules = alertRulesRef.current;
             const curBreadth = breadthRef.current;
-            const breadthSuppressed = rules.gateByBreadth && curBreadth.status === 'NO_GO';
-            const mutedSet = new Set((rules.mutedScans || []).map((s) => s.toLowerCase()));
+            const breadthSuppressed =
+              rules.gateByBreadth &&
+              ((curBreadth.ratio != null && curBreadth.ratio < (curBreadth.threshold || 400)) ||
+                curBreadth.status === 'NO_GO');
+            const mutedSet = new Set(
+              (rules.mutedScans || []).map((s) => String(s).trim().toLowerCase()).filter(Boolean)
+            );
 
             const alertable = deltaRows.filter((d) => {
-              const scan = String(d.scan_name || '').toLowerCase();
-              if (mutedSet.has(scan)) return false;
+              const scan = String(d.scan_name || '').trim().toLowerCase();
+              if (scan && mutedSet.has(scan)) return false;
               if (rules.highConvictionOnly) {
                 const rv = getNormalizedRelVol(d.rel_vol, relVolModeRef.current);
                 const scansN = Array.isArray(d.scans) ? d.scans.length : 1;
@@ -388,25 +525,48 @@ export default function App() {
 
             if (alertable.length > 0 && !breadthSuppressed) {
               playAlertSound();
-              speakAlert(alertable[0].stock);
+              speakAlert(
+                alertable.length === 1
+                  ? alertable[0].stock
+                  : `${alertable[0].stock} and ${alertable.length - 1} more`
+              );
               if (
                 pushRef.current &&
                 typeof Notification !== 'undefined' &&
                 Notification.permission === 'granted'
               ) {
-                try {
-                  const first = alertable[0];
-                  const n = new Notification(`${first.stock} @ ₹${Number(first.trigger_price || 0).toFixed(1)}`, {
-                    body: `${first.scan_name || 'Scanner Alert'}${first.rel_vol ? ` · RV ${Number(first.rel_vol).toFixed(1)}x` : ''}`,
-                    icon: '/res/icon.svg',
-                    tag: `stock-${first.stock}`,
-                  });
-                  n.onclick = () => {
-                    window.focus();
-                    window.open(getChartinkUrl(first.stock), '_blank', 'noopener,noreferrer');
-                  };
-                } catch {
-                  // ignore if ServiceWorker-only environment
+                const individual = alertable.length > 5 ? alertable.slice(0, 4) : alertable;
+                individual.forEach((item) => {
+                  const chartUrl = getChartinkUrl(item.stock);
+                  void showDesktopNotification(
+                    `${item.stock} @ ₹${Number(item.trigger_price || 0).toFixed(1)}`,
+                    {
+                      body: `${item.scan_name || 'Scanner Alert'}${item.rel_vol ? ` · RV ${Number(item.rel_vol).toFixed(1)}x` : ''}`,
+                      icon: '/res/icon.svg',
+                      badge: '/res/icon.svg',
+                      tag: `stock-${item.stock}-${item.count || 1}`,
+                      renotify: false,
+                      data: {
+                        url: chartUrl,
+                        stock: item.stock,
+                        price: item.trigger_price,
+                      },
+                    },
+                    chartUrl
+                  );
+                });
+                if (alertable.length > 5) {
+                  const rest = alertable.slice(4);
+                  void showDesktopNotification(
+                    `+${rest.length} more scanner alerts`,
+                    {
+                      body: rest.map((r) => r.stock).join(', '),
+                      icon: '/res/icon.svg',
+                      tag: `stock-batch-${Date.now()}`,
+                      renotify: false,
+                      data: { url: '/' },
+                    }
+                  );
                 }
               }
               showToast(
@@ -444,7 +604,7 @@ export default function App() {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       ws?.close();
     };
-  }, [playAlertSound, speakAlert, showToast]);
+  }, [playAlertSound, speakAlert, showToast, showDesktopNotification]);
 
   const marketSession = useMemo(() => getMarketSessionLabel(), [tick]);
   const disciplineEval = useMemo(() => evaluateDiscipline(discipline), [discipline, tick]);
@@ -530,22 +690,47 @@ export default function App() {
     if ('serviceWorker' in navigator) {
       try {
         const reg = await navigator.serviceWorker.ready;
-        const { publicKey } = await fetch('/vapid-public-key').then((r) => r.json());
-        if (publicKey) {
-          const sub = await reg.pushManager.subscribe({
+        const keyRes = await fetch('/vapid-public-key');
+        if (!keyRes.ok) {
+          throw new Error(`Failed to fetch VAPID key (HTTP ${keyRes.status})`);
+        }
+        const { publicKey } = await keyRes.json();
+        if (!publicKey) {
+          showToast(
+            'Desktop tab alerts are ON, but server Web Push is not configured (missing VAPID key).',
+            'warn',
+            'Desktop Alerts ON'
+          );
+          return;
+        }
+
+        let sub = await reg.pushManager.getSubscription();
+        if (sub && !applicationServerKeyMatches(sub, publicKey)) {
+          await sub.unsubscribe().catch(() => {});
+          sub = null;
+        }
+        if (!sub) {
+          sub = await reg.pushManager.subscribe({
             userVisibleOnly: true,
             applicationServerKey: urlBase64ToUint8Array(publicKey),
           });
-          await fetch('/subscribe', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(sub),
-          });
-          showToast('Desktop & Background Web Push alerts enabled!', 'new', 'Alerts Active');
-          return;
         }
+
+        const subRes = await fetch('/subscribe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ subscription: sub }),
+        });
+        if (!subRes.ok) {
+          const errBody = await subRes.json().catch(() => ({}));
+          throw new Error(errBody.error || `Server rejected subscription (HTTP ${subRes.status})`);
+        }
+
+        showToast('Desktop & Background Web Push alerts enabled!', 'new', 'Alerts Active');
+        return;
       } catch (err) {
-        const msg = err instanceof Error ? err.message : '';
+        const msg = err instanceof Error ? err.message : 'Unknown push error';
+        console.warn('[push] enable failed:', err);
         if (msg.toLowerCase().includes('push service')) {
           showToast(
             'Desktop tab alerts are ON. For background push in Brave, enable "Use Google services for push messaging" in brave://settings/privacy.',
@@ -554,9 +739,94 @@ export default function App() {
           );
           return;
         }
+        showToast(
+          `Desktop tab alerts are ON, but background Web Push failed: ${msg}`,
+          'warn',
+          'Web Push Warning'
+        );
+        return;
       }
     }
     showToast('Desktop notifications enabled!', 'new', 'Alerts Active');
+  };
+
+  const handleTestDesktopNotification = async () => {
+    if (!('Notification' in window)) {
+      showToast('Desktop notifications are not supported in this browser.', 'warn', 'Not Supported');
+      return;
+    }
+
+    if (Notification.permission === 'denied') {
+      showToast(
+        'Blocked by browser. Click the Lock/Tune icon → Site Settings → set Notifications to Allow.',
+        'warn',
+        'Notifications Blocked'
+      );
+      return;
+    }
+
+    let perm = Notification.permission;
+    if (perm === 'default') {
+      perm = await Notification.requestPermission();
+    }
+    if (perm !== 'granted') {
+      showToast('Notification permission was not granted.', 'warn', 'Permission Needed');
+      return;
+    }
+
+    const sample = liveData[0] || {
+      stock: 'RELIANCE',
+      trigger_price: 1285.5,
+      count: 1,
+      scan_name: 'Test Notification',
+    };
+    const shown = await showDesktopNotification(
+      `🔔 Test: ${sample.stock} @ ₹${Number(sample.trigger_price || 0).toFixed(1)}`,
+      {
+        body: 'Desktop notifications are working! (Check OS Do Not Disturb if you do not see a popup.)',
+        icon: '/res/icon.svg',
+        badge: '/res/icon.svg',
+        tag: `test-desktop-${Date.now()}`,
+        renotify: true,
+        data: { url: getChartinkUrl(sample.stock), stock: sample.stock, price: sample.trigger_price },
+      },
+      getChartinkUrl(sample.stock)
+    );
+
+    if (!shown) {
+      showToast('Could not display desktop notification. Check browser console for details.', 'error', 'Desktop Test');
+      return;
+    }
+
+    // Also test server-side Web Push if subscribed
+    if ('serviceWorker' in navigator) {
+      try {
+        const reg = await navigator.serviceWorker.getRegistration();
+        const sub = reg?.pushManager ? await reg.pushManager.getSubscription() : null;
+        if (sub) {
+          const res = await fetch('/api/test-push', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ endpoint: sub.endpoint }),
+          });
+          const json = await res.json().catch(() => ({}));
+          if (res.ok && json.ok) {
+            showToast('Desktop & Web Push test notifications sent!', 'new', 'Desktop Test');
+            return;
+          }
+          showToast(
+            `Desktop popup sent, but Web Push failed: ${json.error || `HTTP ${res.status}`}`,
+            'warn',
+            'Web Push Warning'
+          );
+          return;
+        }
+      } catch (err) {
+        console.warn('[push] test-push failed:', err);
+      }
+    }
+
+    showToast('Desktop notification triggered! (Enable bell icon for background Web Push.)', 'new', 'Desktop Test');
   };
 
   const toggleStretch = () => {
@@ -2035,6 +2305,7 @@ export default function App() {
             sample
           );
         }}
+        onTestDesktopNotification={handleTestDesktopNotification}
         onToast={showToast}
       />
 

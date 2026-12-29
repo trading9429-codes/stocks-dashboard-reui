@@ -83,7 +83,7 @@ try {
     const generated = webpush.generateVAPIDKeys();
     currentVapidKeys = generated;
     webpush.setVapidDetails(VAPID_SUBJECT, generated.publicKey, generated.privateKey);
-    console.log("[push] Auto-generated session VAPID keys for mobile push");
+    console.warn("[push] WARNING: Auto-generated ephemeral VAPID keys! Set VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY env vars so push subscriptions survive server restarts.");
   }
 } catch (_) {
   console.log("[push] web-push module not loaded. Run 'npm install web-push' to enable background Web Push.");
@@ -895,7 +895,23 @@ function notifyTelegram(items) {
   });
 }
 
-// Mobile Web Push Broadcaster
+function sendPushToSubscription(endpoint, sub, payload) {
+  return webpush.sendNotification(sub, payload).catch((err) => {
+    if (err.statusCode === 404 || err.statusCode === 410 || err.statusCode === 401 || err.statusCode === 403) {
+      const reason = (err.statusCode === 401 || err.statusCode === 403)
+        ? `VAPID mismatch / unauthorized (${err.statusCode})`
+        : `expired (${err.statusCode})`;
+      console.warn(`[push] removing ${reason} subscription ${endpoint.slice(0, 35)}...`);
+      pushSubscriptions.delete(endpoint);
+      db.query(`DELETE FROM push_subscriptions WHERE endpoint = $1`, [endpoint]).catch(() => {});
+    } else {
+      console.warn(`[push] error sending to ${endpoint.slice(0, 30)}...:`, err.message);
+    }
+    throw err;
+  });
+}
+
+// Mobile & Desktop Web Push Broadcaster
 async function notifyPush(items) {
   if (!webpush || !pushSubscriptions.size || !items?.length) return;
 
@@ -915,21 +931,16 @@ async function notifyPush(items) {
       title,
       body,
       stock: it.stock,
+      count: it.count || 1,
       price: it.trigger_price,
       scan: it.scan_name,
       isHighVol,
+      tag: `stock-${it.stock}-${it.count || 1}`,
       tvUrl: `https://in.tradingview.com/chart/?symbol=NSE:${encodeURIComponent(it.stock)}`
     });
 
     for (const [endpoint, sub] of pushSubscriptions.entries()) {
-      webpush.sendNotification(sub, payload).catch((err) => {
-        if (err.statusCode === 404 || err.statusCode === 410) {
-          pushSubscriptions.delete(endpoint);
-          db.query(`DELETE FROM push_subscriptions WHERE endpoint = $1`, [endpoint]).catch(() => {});
-        } else {
-          console.warn(`[push] error sending to ${endpoint.slice(0, 30)}...:`, err.message);
-        }
-      });
+      sendPushToSubscription(endpoint, sub, payload).catch(() => {});
     }
   }
 }
@@ -999,11 +1010,12 @@ async function updateBreadth(ratioVal, source = "manual", thresholdVal = null, c
       const pushMsg = JSON.stringify({
         title: isGo ? "🟢 Breadth GO: Trading Allowed" : "🔴 Breadth NO-GO: Alerts Suppressed",
         body: `Ratio 4.5R is ${breadthState.ratio.toFixed(1)} (${isGo ? 'Permitted' : 'Below 400 — Alerts suppressed'}).`,
-        stock: "BREADTH",
-        price: breadthState.ratio,
+        isBreadth: true,
+        tag: `breadth-${status}`,
+        url: "/",
       });
       for (const [endpoint, sub] of pushSubscriptions.entries()) {
-        webpush.sendNotification(sub, pushMsg).catch(() => {});
+        sendPushToSubscription(endpoint, sub, pushMsg).catch(() => {});
       }
     }
   }
@@ -1127,10 +1139,10 @@ app.get("/vapid-public-key", (req, res) => {
   });
 });
 
-// Mobile push subscribe endpoint
+// Push subscribe endpoint (accepts either { subscription: sub } or raw PushSubscription)
 app.post("/subscribe", async (req, res) => {
-  const sub = req.body?.subscription;
-  if (!sub || !sub.endpoint) {
+  const sub = req.body?.subscription || req.body;
+  if (!sub || typeof sub.endpoint !== "string" || !sub.endpoint || !sub.keys?.p256dh || !sub.keys?.auth) {
     return res.status(400).json({ error: "Invalid subscription object" });
   }
 
@@ -1147,6 +1159,49 @@ app.post("/subscribe", async (req, res) => {
     console.error("[push] subscribe error:", err.message);
     res.status(500).json({ error: "Failed to save subscription" });
   }
+});
+
+// Diagnostic test endpoint to test Web Push delivery
+app.post("/api/test-push", async (req, res) => {
+  if (!webpush) {
+    return res.status(400).json({ ok: false, error: "web-push is not installed on the server." });
+  }
+  const targetEndpoint = req.body?.endpoint;
+  const entries = targetEndpoint
+    ? (pushSubscriptions.has(targetEndpoint) ? [[targetEndpoint, pushSubscriptions.get(targetEndpoint)]] : [])
+    : Array.from(pushSubscriptions.entries());
+
+  if (!entries.length) {
+    return res.status(400).json({
+      ok: false,
+      error: "No active push subscription found on the server. Toggle notifications off and on again to re-register.",
+      total: pushSubscriptions.size,
+    });
+  }
+
+  const payload = JSON.stringify({
+    title: "🔔 Test Web Push Alert",
+    body: "Background push notifications are working!",
+    isBreadth: true,
+    tag: `test-push-${Date.now()}`,
+    renotify: true,
+    url: "/",
+  });
+
+  let sent = 0;
+  let failed = 0;
+  await Promise.all(
+    entries.map(async ([endpoint, sub]) => {
+      try {
+        await sendPushToSubscription(endpoint, sub, payload);
+        sent++;
+      } catch (_) {
+        failed++;
+      }
+    })
+  );
+
+  res.json({ ok: sent > 0, sent, failed, total: pushSubscriptions.size });
 });
 
 // Mobile push unsubscribe endpoint

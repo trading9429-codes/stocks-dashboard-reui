@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { BellRing, Send, Volume2 } from 'lucide-react';
+import { Bell, BellRing, Send, Volume2 } from 'lucide-react';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/reui/badge';
@@ -14,6 +14,7 @@ interface AlertRulesModalProps {
   availableScans: string[];
   onAlertRulesUpdate: (next: AlertRules) => void;
   onTestSoundToast: () => void;
+  onTestDesktopNotification: () => void;
   onToast: (msg: string, variant?: 'new' | 'info' | 'warn' | 'error', title?: string) => void;
 }
 
@@ -24,6 +25,7 @@ export function AlertRulesModal({
   availableScans,
   onAlertRulesUpdate,
   onTestSoundToast,
+  onTestDesktopNotification,
   onToast,
 }: AlertRulesModalProps) {
   const [gateByBreadth, setGateByBreadth] = useState(alertRules.gateByBreadth);
@@ -192,9 +194,12 @@ export function AlertRulesModal({
           </div>
 
           {/* Quick Alert Test Bar */}
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <Button size="sm" variant="outline" onClick={onTestSoundToast}>
-              <Volume2 className="h-3.5 w-3.5" /> Test Sound &amp; Toast
+              <Volume2 className="h-3.5 w-3.5" /> Test Sound
+            </Button>
+            <Button size="sm" variant="outline" onClick={onTestDesktopNotification}>
+              <Bell className="h-3.5 w-3.5" /> Test Desktop
             </Button>
             <Button size="sm" variant="outline" disabled={testingTg} onClick={handleTestTelegram}>
               <BellRing className="h-3.5 w-3.5" /> {testingTg ? 'Sending…' : 'Test Telegram'}
